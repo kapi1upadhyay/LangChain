@@ -1,42 +1,138 @@
-from dotenv import load_dotenv
 from typing import Optional, Literal
+
 from pydantic import BaseModel, Field
-from langchain_huggingface import ChatHuggingFace, HuggingFaceEndpoint
 
-load_dotenv()
+from langchain_huggingface import HuggingFacePipeline, ChatHuggingFace
+from langchain_core.output_parsers import PydanticOutputParser
+from langchain_core.prompts import PromptTemplate
 
-llm = HuggingFaceEndpoint(
-    repo_id="TinyLlama/TinyLlama-1.1B-Chat-v1.0",
-    task="text-generation"
+
+# -------------------------------
+# Load local Hugging Face model
+# -------------------------------
+llm = HuggingFacePipeline.from_model_id(
+    model_id="TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+    task="text-generation",
+    pipeline_kwargs={
+        "max_new_tokens": 512,
+        "temperature": 0.2,
+        "do_sample": False,
+        "return_full_text": False,
+    },
 )
 
 model = ChatHuggingFace(llm=llm)
 
-# schema
+
+# -------------------------------
+# Pydantic Schema
+# -------------------------------
 class Review(BaseModel):
+    key_themes: list[str] = Field(
+        description="Key themes discussed in the review"
+    )
 
-    key_themes: list[str] = Field(description="Write down all the key themes discussed in the review in a list")
-    summary: str = Field(description="A brief summary of the review")
-    sentiment: Literal["pos", "neg"] = Field(description="Return sentiment of the review either negative, positive or neutral")
-    pros: Optional[list[str]] = Field(default=None, description="Write down all the pros inside a list")
-    cons: Optional[list[str]] = Field(default=None, description="Write down all the cons inside a list")
-    name: Optional[str] = Field(default=None, description="Write the name of the reviewer")
-    
+    summary: str = Field(
+        description="Short summary of the review"
+    )
 
-structured_model = model.with_structured_output(Review)
+    sentiment: Literal["pos", "neg"] = Field(
+        description="Overall sentiment"
+    )
 
-result = structured_model.invoke("""I recently upgraded to the Samsung Galaxy S24 Ultra, and I must say, it’s an absolute powerhouse! The Snapdragon 8 Gen 3 processor makes everything lightning fast—whether I’m gaming, multitasking, or editing photos. The 5000mAh battery easily lasts a full day even with heavy use, and the 45W fast charging is a lifesaver.
+    pros: Optional[list[str]] = Field(
+        default=None,
+        description="List of pros"
+    )
 
-The S-Pen integration is a great touch for note-taking and quick sketches, though I don't use it often. What really blew me away is the 200MP camera—the night mode is stunning, capturing crisp, vibrant images even in low light. Zooming up to 100x actually works well for distant objects, but anything beyond 30x loses quality.
+    cons: Optional[list[str]] = Field(
+        default=None,
+        description="List of cons"
+    )
 
-However, the weight and size make it a bit uncomfortable for one-handed use. Also, Samsung’s One UI still comes with bloatware—why do I need five different Samsung apps for things Google already provides? The $1,300 price tag is also a hard pill to swallow.
+    name: Optional[str] = Field(
+        default=None,
+        description="Reviewer name if available"
+    )
+
+
+# -------------------------------
+# Output Parser
+# -------------------------------
+parser = PydanticOutputParser(pydantic_object=Review)
+
+
+# -------------------------------
+# Prompt
+# -------------------------------
+prompt = PromptTemplate(
+    template="""
+You are an expert review analyzer.
+
+Extract the review into the given JSON schema.
+
+{format_instructions}
+
+Review:
+{review}
+""",
+    input_variables=["review"],
+    partial_variables={
+        "format_instructions": parser.get_format_instructions()
+    },
+)
+
+
+# -------------------------------
+# Chain
+# -------------------------------
+chain = prompt | model
+
+
+review = """
+I recently upgraded to the Samsung Galaxy S24 Ultra, and I must say, it’s an absolute powerhouse!
+
+The Snapdragon 8 Gen 3 processor makes everything lightning fast.
+
+The battery easily lasts a full day.
+
+The camera quality is amazing, especially at night.
+
+However, the phone is quite heavy.
+
+Samsung still includes too much bloatware.
+
+The price is also very high.
 
 Pros:
-Insanely powerful processor (great for gaming and productivity)
-Stunning 200MP camera with incredible zoom capabilities
-Long battery life with fast charging
-S-Pen support is unique and useful
-                                 
-""")
+- Powerful processor
+- Excellent camera
+- Long battery life
+- S-Pen support
 
-print(result)
+Cons:
+- Heavy
+- Expensive
+- Bloatware
+"""
+
+
+# -------------------------------
+# Invoke
+# -------------------------------
+response = chain.invoke({"review": review})
+
+print("Raw Response:\n")
+print(response.content)
+
+print("\n-----------------------------\n")
+
+try:
+    result = parser.parse(response.content)
+
+    print("Parsed Output:\n")
+    print(result)
+
+except Exception as e:
+    print("Parsing Failed!")
+    print(e)
